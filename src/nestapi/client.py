@@ -22,9 +22,8 @@ from .exceptions import (
 )
 from .response import Response
 
-_DEFAULT_BASE_URL = "https://open.nestapi.ir"
+_DEFAULT_BASE_URL = "https://api.nestapi.ir"
 
-_HEADERS = {"Accept": "application/json"}
 
 _ERROR_CLASSES: dict[str, type[ApiError]] = {
     "NOT_FOUND": ServiceNotFoundError,
@@ -49,6 +48,7 @@ class _BaseNestApi(ABC, Generic[_HttpClient, _Result]):
 
     def __init__(
         self,
+        ApiKey: str | None = None,
         version: int = 1,
         base_url: str = _DEFAULT_BASE_URL,
         timeout: float = 30.0,
@@ -60,6 +60,7 @@ class _BaseNestApi(ABC, Generic[_HttpClient, _Result]):
         self._injected = client is not None
         self._is_copy = False
         self._client = client if client is not None else self._new_client()
+        self._header = _headers(ApiKey)
 
     def __getattr__(self, name: str) -> Callable[..., _Result]:
         if name.startswith("_"):
@@ -130,7 +131,7 @@ class _BaseNestApi(ABC, Generic[_HttpClient, _Result]):
         """Create the default httpx client."""
 
     def _build_url(self, service: str, params: dict[str, Any]) -> str:
-        url = f"{self._base_url}/apis-{self._version}/{quote(service, safe='/')}"
+        url = f"{self._base_url}/v{self._version}/{quote(service, safe='/')}"
         query = _build_query(params)
 
         return f"{url}?{query}" if query else url
@@ -154,15 +155,15 @@ class NestApi(_BaseNestApi[httpx.Client, Response]):
     can come and go without changes here. Attributes starting with ``_`` are
     never services and raise AttributeError.
 
-        api.ip_info(ip="8.8.8.8")        # GET /apis-1/ip-info?ip=8.8.8.8
-        api.bmi({"age": 30})             # GET /apis-1/bmi?age=30
+        api.ip_info(ip="8.8.8.8")        # GET /v1/ip-info?ip=8.8.8.8
+        api.bmi({"age": 30})             # GET /v1/bmi?age=30
 
     Services named ``call``, ``request``, ``version`` or ``close`` collide with
     the public methods below and must be reached through :meth:`call`, e.g.
     ``api.call("version")``.
 
     Args:
-        version: API version; the ``apis-`` prefix is added automatically.
+        version: API version; the ``v`` prefix is added automatically.
         base_url: Root of the API.
         timeout: Seconds; applies to the default client only. An injected
             client brings its own timeout.
@@ -180,7 +181,7 @@ class NestApi(_BaseNestApi[httpx.Client, Response]):
         url = self._prepare(service, params)
 
         try:
-            response = self._client.request(method.upper(), url, headers=_HEADERS)
+            response = self._client.request(method.upper(), url, headers=self._header)
         except (httpx.HTTPError, httpx.InvalidURL) as e:
             raise TransportError(f"Request failed: {e}") from e
 
@@ -225,7 +226,7 @@ class AsyncNestApi(_BaseNestApi[httpx.AsyncClient, Coroutine[Any, Any, Response]
     ``await api.call("version")``.
 
     Args:
-        version: API version; the ``apis-`` prefix is added automatically.
+        version: API version; the ``v`` prefix is added automatically.
         base_url: Root of the API.
         timeout: Seconds; applies to the default client only. An injected
             client brings its own timeout.
@@ -243,7 +244,7 @@ class AsyncNestApi(_BaseNestApi[httpx.AsyncClient, Coroutine[Any, Any, Response]
         url = self._prepare(service, params)
 
         try:
-            response = await self._client.request(method.upper(), url, headers=_HEADERS)
+            response = await self._client.request(method.upper(), url, headers=self._header)
         except (httpx.HTTPError, httpx.InvalidURL) as e:
             raise TransportError(f"Request failed: {e}") from e
 
@@ -309,6 +310,16 @@ def _build_query(params: dict[str, Any]) -> str:
         for key, value in _flatten(_check_name(name), item)
     )
 
+def _headers(ApiKey: str | None) -> dict[str, str]:
+    headers: dict[str, str] = {
+        "Accept": "application/json",
+        "User-Agent": "NestAPI Python Client",
+    }
+
+    if ApiKey is not None:
+        headers["Authorization"] = f"Bearer {ApiKey}"
+
+    return headers
 
 def _flatten(key: str, value: Any) -> Iterator[tuple[str, str]]:
     # bool comes first because it is a subclass of int.
