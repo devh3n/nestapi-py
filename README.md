@@ -14,7 +14,8 @@ The library contains no service names: any method you call becomes a route. New 
 - **Dynamic routing:** `api.ip_info()` calls `ip-info` with no per-service classes or models
 - **Sync and async:** `NestApi` and `AsyncNestApi` share the same routing, parameters and errors
 - **Keyword or dict parameters**, with validation left to the server
-- **Immutable version switching** through `version()`
+- **Bearer authentication** with immutable API-key switching
+- **Immutable version switching** through `version()` or `with_version()`
 - **Read-only responses** with dot-path access and `res["key"]` lookups
 - **Typed exceptions** mapped from the API's `error.code`
 - **Fully typed**, and built on `httpx` with your own client as an option
@@ -37,12 +38,14 @@ The package is published as `nestapi-py` and imported as `nestapi`.
 ```python
 from nestapi import NestApi
 
-with NestApi() as api:
+with NestApi(apikey="YOUR_API_KEY") as api:
     result = api.bmi(age=30, weight=70, height=175)
 
     print(result["bmi"])             # 22.86
     print(result.get("input.age"))   # 30
 ```
+
+The API key is optional; when set, it is sent as `Authorization: Bearer ...`. An empty key sends no authorization header. `with_api_key()` returns an authenticated copy and rejects a blank key without changing the original client. `apikey=` is the preferred constructor argument; the previous `ApiKey=` spelling remains accepted.
 
 ## Async
 
@@ -76,6 +79,7 @@ The examples below use `NestApi`. With `AsyncNestApi`, add `await` to each call.
 ## Routing
 
 The route is built from the method name. Every `_` becomes `-`, every uppercase letter except the first starts a new `-` segment, and the result is lowercase.
+Dynamic service calls use `POST`; parameters are sent in the URL query string.
 
 | Method | Route |
 |---|---|
@@ -102,7 +106,7 @@ api.bmi({1: "a"})                # TypeError: names must be strings
 ### Explicit calls
 
 ```python
-# GET with the exact route name, no conversion
+# POST with the exact route name, no conversion
 api.call("ip-info", {"ip": "8.8.8.8"})
 
 # Any other HTTP method; parameters still go in the query string
@@ -125,7 +129,7 @@ Spaces are encoded as `%20`, and non-ASCII text is sent as UTF-8.
 
 ## Versions
 
-The default version is `1`, and the `apis-` prefix is added for you. `version()` returns a copy and leaves the original instance unchanged. A version below `1` raises `ValueError`, and anything other than an `int`, including `bool`, raises `TypeError`.
+The default base URL is `https://api.nestapi.ir`, and the path uses `/v{version}/` (default `/v1/`). `version()` and `with_version()` return a copy and leave the original instance unchanged. A version below `1` raises `ValueError`, and anything other than an `int`, including `bool`, raises `TypeError`.
 
 ```python
 api = NestApi(version=2)
@@ -152,14 +156,14 @@ result.get("items.0.title")  # Paths can index into lists
 
 result["bmi"]                # 22.86
 "bmi" in result              # True
-result["nope"]               # KeyError
+result["nope"]               # None
 
 result.data = {}             # AttributeError
 result["bmi"] = 1            # TypeError
 del result["bmi"]            # TypeError
 ```
 
-A key that exists with a null value gives `None`, not the default. If `data` is not a dict or list, `get()` returns the default value.
+A key that exists with a null value gives `None`, not the default. Direct item access returns `None` for a missing key, and `key in result` is false for missing or null values, matching PHP's `ArrayAccess` behavior. If `data` is not a dict or list, `get()` returns the default value.
 
 ## Error handling
 
@@ -167,10 +171,14 @@ Branch on `error_code`, not on the message, because message text can change.
 
 | Exception | Raised for |
 |---|---|
-| `ServiceNotFoundError` | `NOT_FOUND`: unknown service or API version |
-| `ValidationError` | `PARAM_NOT_FOUND`, `VALIDATION_ERROR` |
-| `RateLimitError` | `RATE_LIMITED`, `RATE_LIMIT_EXCEEDED` |
-| `ServerError` | Any other code with HTTP status 500 or above |
+| `BadRequestError` | `BAD_REQUEST` |
+| `ServiceOrResultNotFoundError` (`ServiceNotFoundError` alias) | `NOT_FOUND`: unknown service, API version, or result |
+| `UnauthorizedError` | `UNAUTHORIZED` |
+| `ForbiddenError` | `FORBIDDEN` |
+| `ValidationError` | `PARAM_NOT_FOUND`, `INVALID_PARAM_VALUE` |
+| `UpstreamUnavailableError` | `UPSTREAM_UNAVAILABLE` |
+| `EmptyAnswerError` | `EMPTY_ANSWER` |
+| `ServerError` | `INTERNAL_ERROR`, or any other code with HTTP status 500 or above |
 | `ApiError` | Base class of the above, and any other code such as `INVALID_IP` |
 | `TransportError` | Network failure, non-JSON body, or a body outside the API format |
 
@@ -182,7 +190,7 @@ from nestapi import ApiError, NestApi, TransportError, ValidationError
 try:
     api.bmi(age=500, weight=70, height=175)
 except ValidationError as e:
-    e.error_code  # "VALIDATION_ERROR"
+    e.error_code  # "INVALID_PARAM_VALUE"
     e.status      # 422
     e.details     # {"query.age": "Must be less than or equal to 120"}
 except ApiError as e:
@@ -191,7 +199,7 @@ except TransportError as e:
     ...           # No usable response arrived; the cause is in e.__cause__
 ```
 
-`details` is a list for `PARAM_NOT_FOUND` and a dict for `VALIDATION_ERROR`.
+`details` is service-defined; for example, it may be a list for `PARAM_NOT_FOUND` or an object for `INVALID_PARAM_VALUE`.
 
 ## Configuration
 
@@ -202,8 +210,8 @@ import httpx
 
 api = NestApi(
     version=1,
-    base_url="https://open.nestapi.ir",
-    timeout=30,                  # Seconds, default client only
+    base_url="https://api.nestapi.ir",
+    timeout=30,                  # Positive seconds, default client only
     client=httpx.Client(),       # Optional; httpx.AsyncClient for AsyncNestApi
 )
 ```
