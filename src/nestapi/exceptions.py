@@ -15,7 +15,7 @@ class ApiError(Exception):
         error_code: Value of ``error.code``; empty if the server sent none.
         status: HTTP status code.
         details: Value of ``error.details``: a list for ``PARAM_NOT_FOUND``,
-            a dict with keys like ``query.age`` for ``VALIDATION_ERROR``.
+            or a service-defined object for ``INVALID_PARAM_VALUE``.
     """
 
     # The defaults let pickle rebuild the exception from its message alone;
@@ -33,16 +33,39 @@ class ApiError(Exception):
         self.details = details
 
 
-class ServiceNotFoundError(ApiError):
+class BadRequestError(ApiError):
+    """BAD_REQUEST: the request is malformed or invalid."""
+
+
+class ServiceOrResultNotFoundError(ApiError):
     """NOT_FOUND: the service or the API version does not exist."""
 
 
+ServiceNotFoundError = ServiceOrResultNotFoundError
+
+
+class UnauthorizedError(ApiError):
+    """UNAUTHORIZED: the API key is invalid or missing."""
+
+
+class ForbiddenError(ApiError):
+    """FORBIDDEN: the request is not allowed."""
+
+
 class ValidationError(ApiError):
-    """PARAM_NOT_FOUND or VALIDATION_ERROR: the server rejected the parameters."""
+    """PARAM_NOT_FOUND or INVALID_PARAM_VALUE: the server rejected parameters."""
 
 
 class RateLimitError(ApiError):
-    """RATE_LIMITED or RATE_LIMIT_EXCEEDED."""
+    """Legacy exception retained for compatibility; not mapped by the PHP client."""
+
+
+class UpstreamUnavailableError(ApiError):
+    """UPSTREAM_UNAVAILABLE: the upstream service is unavailable."""
+
+
+class EmptyAnswerError(ApiError):
+    """EMPTY_ANSWER: the request succeeded but returned no data."""
 
 
 class ServerError(ApiError):

@@ -18,7 +18,7 @@ class Response:
     # Without this, Python would fall back to iterating through __getitem__.
     __iter__ = None
 
-    def __init__(self, data: Any, meta: Any, source: dict[str, Any]) -> None:
+    def __init__(self, data: Any, meta: Any, source: dict[str, Any] | list[Any]) -> None:
         self._data = data
         self._meta = meta
         self._source = source
@@ -31,7 +31,7 @@ class Response:
         return cls(
             payload.get("data"),
             payload.get("meta"),
-            source if isinstance(source, dict) else {},
+            source if isinstance(source, (dict, list)) else {},
         )
 
     @property
@@ -45,7 +45,7 @@ class Response:
         return self._meta
 
     @property
-    def source(self) -> dict[str, Any]:
+    def source(self) -> dict[str, Any] | list[Any]:
         """Service identity. Unrelated to the version in the URL."""
         return self._source
 
@@ -71,17 +71,18 @@ class Response:
         return value
 
     def __getitem__(self, key: Any) -> Any:
-        if key not in self:
-            raise KeyError(key)
-
-        return self._data[key]
+        if isinstance(self._data, dict):
+            return self._data.get(key)
+        if isinstance(self._data, list) and isinstance(key, int) and not isinstance(key, bool):
+            return self._data[key] if 0 <= key < len(self._data) else None
+        return None
 
     def __contains__(self, key: Any) -> bool:
         if isinstance(self._data, dict):
-            return key in self._data
+            return key in self._data and self._data[key] is not None
 
         if isinstance(self._data, list):
             is_index = isinstance(key, int) and not isinstance(key, bool)
-            return is_index and 0 <= key < len(self._data)
+            return is_index and 0 <= key < len(self._data) and self._data[key] is not None
 
         return False

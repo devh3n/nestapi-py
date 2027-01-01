@@ -14,10 +14,14 @@ import httpx
 
 from .exceptions import (
     ApiError,
-    RateLimitError,
+    BadRequestError,
+    EmptyAnswerError,
+    ForbiddenError,
     ServerError,
-    ServiceNotFoundError,
+    ServiceOrResultNotFoundError,
     TransportError,
+    UnauthorizedError,
+    UpstreamUnavailableError,
     ValidationError,
 )
 from .response import Response
@@ -26,11 +30,15 @@ _DEFAULT_BASE_URL = "https://api.nestapi.ir"
 
 
 _ERROR_CLASSES: dict[str, type[ApiError]] = {
-    "NOT_FOUND": ServiceNotFoundError,
+    "BAD_REQUEST": BadRequestError,
+    "NOT_FOUND": ServiceOrResultNotFoundError,
+    "UNAUTHORIZED": UnauthorizedError,
+    "FORBIDDEN": ForbiddenError,
     "PARAM_NOT_FOUND": ValidationError,
-    "VALIDATION_ERROR": ValidationError,
-    "RATE_LIMITED": RateLimitError,
-    "RATE_LIMIT_EXCEEDED": RateLimitError,
+    "INVALID_PARAM_VALUE": ValidationError,
+    "UPSTREAM_UNAVAILABLE": UpstreamUnavailableError,
+    "EMPTY_ANSWER": EmptyAnswerError,
+    "INTERNAL_ERROR": ServerError,
 }
 
 _MISSING: Any = object()
@@ -48,19 +56,29 @@ class _BaseNestApi(ABC, Generic[_HttpClient, _Result]):
 
     def __init__(
         self,
-        ApiKey: str | None = None,
+        apikey: str | None = None,
         version: int = 1,
         base_url: str = _DEFAULT_BASE_URL,
         timeout: float = 30.0,
         client: _HttpClient | None = None,
+        *,
+        ApiKey: str | None = None,
     ) -> None:
+        if apikey is not None and ApiKey is not None:
+            raise TypeError("Pass only one of apikey or ApiKey.")
+        if ApiKey is not None:
+            apikey = ApiKey
+        if apikey is not None and not isinstance(apikey, str):
+            raise TypeError(f"API key must be a string, got {type(apikey).__name__}.")
+
         self._version = _check_version(version)
         self._base_url = base_url.rstrip("/")
         self._timeout = timeout
         self._injected = client is not None
         self._is_copy = False
+        self._apikey = apikey
         self._client = client if client is not None else self._new_client()
-        self._header = _headers(ApiKey)
+        self._header = _headers(apikey)
 
     def __getattr__(self, name: str) -> Callable[..., _Result]:
         if name.startswith("_"):
@@ -84,8 +102,8 @@ class _BaseNestApi(ABC, Generic[_HttpClient, _Result]):
         return invoke
 
     def call(self, service: str, params: dict[str, Any] | None = None) -> _Result:
-        """GET a service by its exact route name, without any conversion."""
-        return self.request("GET", service, params)
+        """POST to a service by its exact route name, without any conversion."""
+        return self.request("POST", service, params)
 
     @abstractmethod
     def request(
@@ -100,6 +118,23 @@ class _BaseNestApi(ABC, Generic[_HttpClient, _Result]):
         """Return a copy bound to another API version; this instance is unchanged."""
         clone = copy.copy(self)
         clone._version = _check_version(version)
+
+        return clone
+
+    def with_version(self: _Self, version: int) -> _Self:
+        """Return a copy bound to another API version; this instance is unchanged."""
+        return self.version(version)
+
+    def with_api_key(self: _Self, apikey: str) -> _Self:
+        """Return an authenticated copy; this instance is unchanged."""
+        if not isinstance(apikey, str):
+            raise TypeError(f"API key must be a string, got {type(apikey).__name__}.")
+        if not apikey.strip():
+            raise ValueError("API key cannot be empty.")
+
+        clone = copy.copy(self)
+        clone._apikey = apikey
+        clone._header = _headers(apikey)
 
         return clone
 
@@ -155,8 +190,8 @@ class NestApi(_BaseNestApi[httpx.Client, Response]):
     can come and go without changes here. Attributes starting with ``_`` are
     never services and raise AttributeError.
 
-        api.ip_info(ip="8.8.8.8")        # GET /v1/ip-info?ip=8.8.8.8
-        api.bmi({"age": 30})             # GET /v1/bmi?age=30
+        api.ip_info(ip="8.8.8.8")        # POST /v1/ip-info?ip=8.8.8.8
+        api.bmi({"age": 30})             # POST /v1/bmi?age=30
 
     Services named ``call``, ``request``, ``version`` or ``close`` collide with
     the public methods below and must be reached through :meth:`call`, e.g.
@@ -209,6 +244,7 @@ class NestApi(_BaseNestApi[httpx.Client, Response]):
         self.close()
 
     def _new_client(self) -> httpx.Client:
+        _check_timeout(self._timeout)
         return httpx.Client(timeout=self._timeout, verify=True)
 
 
@@ -272,6 +308,7 @@ class AsyncNestApi(_BaseNestApi[httpx.AsyncClient, Coroutine[Any, Any, Response]
         await self.close()
 
     def _new_client(self) -> httpx.AsyncClient:
+        _check_timeout(self._timeout)
         return httpx.AsyncClient(timeout=self._timeout, verify=True)
 
 
@@ -283,6 +320,15 @@ def _check_version(version: int) -> int:
         raise ValueError(f"API version must be a positive integer, got {version}.")
 
     return version
+
+
+def _check_timeout(timeout: float) -> float:
+    if isinstance(timeout, bool) or not isinstance(timeout, (int, float)):
+        raise TypeError(f"Timeout must be a number, got {type(timeout).__name__}.")
+    if timeout <= 0:
+        raise ValueError("Timeout must be greater than zero.")
+
+    return timeout
 
 
 def _to_route(name: str) -> str:
@@ -310,14 +356,11 @@ def _build_query(params: dict[str, Any]) -> str:
         for key, value in _flatten(_check_name(name), item)
     )
 
-def _headers(ApiKey: str | None) -> dict[str, str]:
-    headers: dict[str, str] = {
-        "Accept": "application/json",
-        "User-Agent": "NestAPI Python Client",
-    }
+def _headers(apikey: str | None) -> dict[str, str]:
+    headers: dict[str, str] = {"Accept": "application/json"}
 
-    if ApiKey is not None:
-        headers["Authorization"] = f"Bearer {ApiKey}"
+    if apikey:
+        headers["Authorization"] = f"Bearer {apikey}"
 
     return headers
 

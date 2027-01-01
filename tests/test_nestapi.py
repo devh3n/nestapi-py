@@ -13,12 +13,17 @@ import pytest
 from nestapi import (
     ApiError,
     AsyncNestApi,
+    BadRequestError,
+    EmptyAnswerError,
+    ForbiddenError,
     NestApi,
-    RateLimitError,
     Response,
     ServerError,
+    ServiceOrResultNotFoundError,
     ServiceNotFoundError,
     TransportError,
+    UnauthorizedError,
+    UpstreamUnavailableError,
     ValidationError,
 )
 
@@ -84,8 +89,8 @@ def respond(body: str | bytes, status: int = 200) -> Response:
 def test_method_name_becomes_route(fake: Fake, method: str, route: str) -> None:
     getattr(fake.api(), method)()
 
-    assert fake.url == f"https://open.nestapi.ir/apis-1/{route}"
-    assert fake.requests[0].method == "GET"
+    assert fake.url == f"https://api.nestapi.ir/v1/{route}"
+    assert fake.requests[0].method == "POST"
 
 
 @pytest.mark.parametrize("name", ["_x", "__x", "_", "__deepcopy__", "__wrapped__", "_repr_html_"])
@@ -100,7 +105,7 @@ def test_underscore_names_are_not_services(fake: Fake, name: str) -> None:
 def test_only_documented_public_names_exist(client_class: type[Any]) -> None:
     public = {name for name in dir(client_class) if not name.startswith("_")}
 
-    assert public == {"call", "request", "version", "close"}
+    assert public == {"call", "request", "version", "with_version", "with_api_key", "close"}
 
 
 def test_instance_state_is_private(fake: Fake) -> None:
@@ -109,10 +114,10 @@ def test_instance_state_is_private(fake: Fake) -> None:
 
 def test_helpers_do_not_shadow_services(fake: Fake) -> None:
     fake.api().build_url(a=1)
-    assert fake.url == "https://open.nestapi.ir/apis-1/build-url?a=1"
+    assert fake.url == "https://api.nestapi.ir/v1/build-url?a=1"
 
     fake.api().parse()
-    assert fake.url == "https://open.nestapi.ir/apis-1/parse"
+    assert fake.url == "https://api.nestapi.ir/v1/parse"
 
 
 # Parameters
@@ -121,13 +126,13 @@ def test_helpers_do_not_shadow_services(fake: Fake) -> None:
 def test_named_arguments(fake: Fake) -> None:
     fake.api().bmi(age=30, weight=70, height=175)
 
-    assert fake.url == "https://open.nestapi.ir/apis-1/bmi?age=30&weight=70&height=175"
+    assert fake.url == "https://api.nestapi.ir/v1/bmi?age=30&weight=70&height=175"
 
 
 def test_dict_argument(fake: Fake) -> None:
     fake.api().bmi({"age": 30, "weight": 70, "height": 175})
 
-    assert fake.url == "https://open.nestapi.ir/apis-1/bmi?age=30&weight=70&height=175"
+    assert fake.url == "https://api.nestapi.ir/v1/bmi?age=30&weight=70&height=175"
 
 
 def test_dict_argument_reaches_keyword_names(fake: Fake) -> None:
@@ -208,7 +213,7 @@ def test_none_is_not_sent(fake: Fake) -> None:
 def test_only_none_sends_no_query(fake: Fake) -> None:
     fake.api().foo(a=None)
 
-    assert fake.url == "https://open.nestapi.ir/apis-1/foo"
+    assert fake.url == "https://api.nestapi.ir/v1/foo"
 
 
 def test_lists_and_tuples_are_sent_as_repeated_keys(fake: Fake) -> None:
@@ -251,29 +256,29 @@ def test_percent_sign_is_not_decoded_on_the_way(fake: Fake) -> None:
 
 def test_call_uses_exact_route(fake: Fake) -> None:
     fake.api().call("MobileSearch", {"q": "x"})
-    assert fake.url == "https://open.nestapi.ir/apis-1/MobileSearch?q=x"
+    assert fake.url == "https://api.nestapi.ir/v1/MobileSearch?q=x"
 
     fake.api().call("snake_case")
-    assert fake.url == "https://open.nestapi.ir/apis-1/snake_case"
+    assert fake.url == "https://api.nestapi.ir/v1/snake_case"
 
 
 @pytest.mark.parametrize("service", ["call", "request", "version", "close"])
 def test_colliding_services_are_reachable_through_call(fake: Fake, service: str) -> None:
     fake.api().call(service)
 
-    assert fake.url == f"https://open.nestapi.ir/apis-1/{service}"
+    assert fake.url == f"https://api.nestapi.ir/v1/{service}"
 
 
 def test_service_name_cannot_change_the_url(fake: Fake) -> None:
     fake.api().call("a b?x=1#y", {"q": 1})
 
-    assert fake.url == "https://open.nestapi.ir/apis-1/a%20b%3Fx%3D1%23y?q=1"
+    assert fake.url == "https://api.nestapi.ir/v1/a%20b%3Fx%3D1%23y?q=1"
 
 
 def test_slash_in_service_name_is_kept(fake: Fake) -> None:
     fake.api().call("group/sub")
 
-    assert fake.url == "https://open.nestapi.ir/apis-1/group/sub"
+    assert fake.url == "https://api.nestapi.ir/v1/group/sub"
 
 
 def test_request_sends_method_and_keeps_params_in_query(fake: Fake) -> None:
@@ -302,19 +307,47 @@ def test_accepts_json(fake: Fake) -> None:
     assert fake.requests[0].headers["accept"] == "application/json"
 
 
+def test_api_key_is_sent_only_when_nonempty(fake: Fake) -> None:
+    NestApi(apikey="secret", client=fake.client).bmi()
+    assert fake.requests[-1].headers["authorization"] == "Bearer secret"
+
+    NestApi(ApiKey="legacy", client=fake.client).bmi()
+    assert fake.requests[-1].headers["authorization"] == "Bearer legacy"
+
+    NestApi(apikey="", client=fake.client).bmi()
+    assert "authorization" not in fake.requests[-1].headers
+
+
+def test_with_api_key_returns_authenticated_copy(fake: Fake) -> None:
+    api = fake.api()
+    authenticated = api.with_api_key("secret")
+
+    assert authenticated is not api
+    authenticated.bmi()
+    assert fake.requests[-1].headers["authorization"] == "Bearer secret"
+
+    api.bmi()
+    assert "authorization" not in fake.requests[-1].headers
+
+
+def test_with_api_key_rejects_blank_key(fake: Fake) -> None:
+    with pytest.raises(ValueError):
+        fake.api().with_api_key("  ")
+
+
 # Version
 
 
 def test_default_version_is_one(fake: Fake) -> None:
     fake.api().bmi()
 
-    assert "/apis-1/bmi" in fake.url
+    assert "/v1/bmi" in fake.url
 
 
 def test_constructor_version(fake: Fake) -> None:
     fake.api(version=2).bmi()
 
-    assert "/apis-2/bmi" in fake.url
+    assert "/v2/bmi" in fake.url
 
 
 def test_version_returns_copy_and_leaves_original_unchanged(fake: Fake) -> None:
@@ -325,10 +358,19 @@ def test_version_returns_copy_and_leaves_original_unchanged(fake: Fake) -> None:
     assert type(other) is NestApi
 
     other.bmi()
-    assert "/apis-3/bmi" in fake.url
+    assert "/v3/bmi" in fake.url
 
     api.bmi()
-    assert "/apis-1/bmi" in fake.url
+    assert "/v1/bmi" in fake.url
+
+
+def test_with_version_is_an_alias_for_immutable_versioning(fake: Fake) -> None:
+    api = fake.api()
+    api.with_version(2).bmi()
+
+    assert "/v2/bmi" in fake.url
+    api.bmi()
+    assert "/v1/bmi" in fake.url
 
 
 @pytest.mark.parametrize("version", [0, -1])
@@ -340,7 +382,7 @@ def test_version_below_one_is_rejected(fake: Fake, version: int) -> None:
         fake.api().version(version)
 
 
-@pytest.mark.parametrize("version", [True, False, 1.0, "1", "apis-1", None])
+@pytest.mark.parametrize("version", [True, False, 1.0, "1", "v1", None])
 def test_non_int_version_is_rejected(fake: Fake, version: Any) -> None:
     with pytest.raises(TypeError):
         NestApi(version=version)
@@ -356,7 +398,7 @@ def test_source_version_does_not_affect_url() -> None:
     api.bmi()
     api.bmi()
 
-    assert "/apis-1/bmi" in fake.url
+    assert "/v1/bmi" in fake.url
 
 
 # Configuration and connection
@@ -365,7 +407,7 @@ def test_source_version_does_not_affect_url() -> None:
 def test_base_url_is_configurable(fake: Fake) -> None:
     NestApi(base_url="https://example.test/proxy/", client=fake.client).bmi()
 
-    assert fake.url == "https://example.test/proxy/apis-1/bmi"
+    assert fake.url == "https://example.test/proxy/v1/bmi"
 
 
 def test_default_client_uses_thirty_second_timeout() -> None:
@@ -376,6 +418,18 @@ def test_default_client_uses_thirty_second_timeout() -> None:
 def test_timeout_is_configurable_on_default_client() -> None:
     with NestApi(timeout=5) as api:
         assert api._client.timeout == httpx.Timeout(5)
+
+
+@pytest.mark.parametrize("timeout", [0, -1])
+def test_nonpositive_timeout_is_rejected(timeout: float) -> None:
+    with pytest.raises(ValueError):
+        NestApi(timeout=timeout)
+
+
+@pytest.mark.parametrize("timeout", [True, "5"])
+def test_non_numeric_timeout_is_rejected(timeout: Any) -> None:
+    with pytest.raises(TypeError):
+        NestApi(timeout=timeout)
 
 
 def test_timeout_leaves_injected_client_alone() -> None:
@@ -460,7 +514,7 @@ def test_copying_injected_client_shares_it(fake: Fake) -> None:
     other.bmi()
 
     assert other._client is fake.client
-    assert "/apis-2/bmi" in fake.url
+    assert "/v2/bmi" in fake.url
 
 
 @pytest.mark.parametrize("clone", [copy.deepcopy, lambda a: pickle.loads(pickle.dumps(a))])
@@ -470,7 +524,7 @@ def test_deep_clone_gets_its_own_client(clone: Any) -> None:
 
     assert other._client is not api._client
     assert other._client.timeout == httpx.Timeout(9)
-    assert other._build_url("bmi", {}) == "https://example.test/apis-5/bmi"
+    assert other._build_url("bmi", {}) == "https://example.test/v5/bmi"
 
     other.close()
     assert other._client.is_closed
@@ -518,6 +572,10 @@ def test_from_dict_ignores_non_object_source() -> None:
     assert Response.from_dict({"source": "x"}).source == {}
 
 
+def test_from_dict_preserves_array_source() -> None:
+    assert Response.from_dict({"source": ["NestAPI"]}).source == ["NestAPI"]
+
+
 def test_get_reads_dot_paths(fake: Fake) -> None:
     response = fake.api().bmi()
 
@@ -546,11 +604,8 @@ def test_non_container_data(value: str) -> None:
     assert "a" not in response
     assert "hel" not in response
 
-    with pytest.raises(KeyError):
-        response["a"]
-
-    with pytest.raises(KeyError):
-        response[0]
+    assert response["a"] is None
+    assert response[0] is None
 
 
 def test_list_data() -> None:
@@ -564,8 +619,7 @@ def test_list_data() -> None:
     assert True not in response
 
     for key in (1, -1, "a", "0", True):
-        with pytest.raises(KeyError):
-            response[key]
+        assert response[key] is None
 
 
 def test_item_access_reads(fake: Fake) -> None:
@@ -575,15 +629,14 @@ def test_item_access_reads(fake: Fake) -> None:
     assert "bmi" in response
     assert "missing" not in response
 
-    with pytest.raises(KeyError):
-        response["missing"]
+    assert response["missing"] is None
 
 
 def test_item_access_returns_null_values() -> None:
     response = respond('{"success":true,"data":{"a":null},"source":{}}')
 
     assert response["a"] is None
-    assert "a" in response
+    assert "a" not in response
 
 
 def test_item_write_is_rejected(fake: Fake) -> None:
@@ -621,19 +674,22 @@ def test_response_survives_pickle(fake: Fake) -> None:
 @pytest.mark.parametrize(
     ("code", "status", "error_class"),
     [
-        ("NOT_FOUND", 404, ServiceNotFoundError),
+        ("NOT_FOUND", 404, ServiceOrResultNotFoundError),
+        ("BAD_REQUEST", 400, BadRequestError),
+        ("UNAUTHORIZED", 401, UnauthorizedError),
+        ("FORBIDDEN", 403, ForbiddenError),
         ("PARAM_NOT_FOUND", 400, ValidationError),
-        ("VALIDATION_ERROR", 422, ValidationError),
-        ("RATE_LIMITED", 429, RateLimitError),
-        ("RATE_LIMIT_EXCEEDED", 429, RateLimitError),
-        ("NOT_FOUND", 500, ServiceNotFoundError),
-        ("VALIDATION_ERROR", 502, ValidationError),
-        ("RATE_LIMITED", 503, RateLimitError),
+        ("INVALID_PARAM_VALUE", 400, ValidationError),
+        ("UPSTREAM_UNAVAILABLE", 503, UpstreamUnavailableError),
+        ("EMPTY_ANSWER", 503, EmptyAnswerError),
+        ("INTERNAL_ERROR", 500, ServerError),
+        ("NOT_FOUND", 500, ServiceOrResultNotFoundError),
+        ("VALIDATION_ERROR", 422, ApiError),
+        ("RATE_LIMITED", 429, ApiError),
         ("DATABASE_ERROR", 500, ServerError),
         ("SERVICE_UNAVAILABLE", 503, ServerError),
         ("VOICES_FETCH_FAILED", 502, ServerError),
         ("INVALID_IP", 400, ApiError),
-        ("FORBIDDEN", 403, ApiError),
         ("SOMETHING", 499, ApiError),
     ],
 )
@@ -651,7 +707,7 @@ def test_error_mapping(code: str, status: int, error_class: type[ApiError]) -> N
 
 
 @pytest.mark.parametrize(
-    "error_class", [ServiceNotFoundError, ValidationError, RateLimitError, ServerError]
+    "error_class", [ServiceNotFoundError, ValidationError, ServerError]
 )
 def test_specific_errors_derive_from_api_error(error_class: type[ApiError]) -> None:
     assert issubclass(error_class, ApiError)
@@ -659,16 +715,16 @@ def test_specific_errors_derive_from_api_error(error_class: type[ApiError]) -> N
 
 def test_error_depends_on_code_not_message() -> None:
     with pytest.raises(ValidationError):
-        respond('{"success":false,"error":{"code":"VALIDATION_ERROR","message":"Route not found"}}', 400)
+        respond('{"success":false,"error":{"code":"PARAM_NOT_FOUND","message":"Route not found"}}', 400)
 
 
 def test_error_on_http_200_is_still_an_error() -> None:
     with pytest.raises(ValidationError):
-        respond('{"success":false,"error":{"code":"VALIDATION_ERROR","message":"m"}}')
+        respond('{"success":false,"error":{"code":"INVALID_PARAM_VALUE","message":"m"}}')
 
 
 def test_validation_details_object() -> None:
-    body = '{"success":false,"error":{"code":"VALIDATION_ERROR","message":"m","details":{"query.age":"too big"}}}'
+    body = '{"success":false,"error":{"code":"INVALID_PARAM_VALUE","message":"m","details":{"query.age":"too big"}}}'
 
     with pytest.raises(ValidationError) as caught:
         respond(body, 422)
@@ -708,11 +764,11 @@ def test_failure_without_error_code(body: str, status: int, error_class: type[Ap
 
 @pytest.mark.parametrize("copier", [copy.copy, lambda e: pickle.loads(pickle.dumps(e))])
 def test_errors_survive_copy_and_pickle(copier: Any) -> None:
-    error = copier(ValidationError("m", "VALIDATION_ERROR", 422, {"query.age": "x"}))
+    error = copier(ValidationError("m", "INVALID_PARAM_VALUE", 422, {"query.age": "x"}))
 
     assert type(error) is ValidationError
     assert str(error) == "m"
-    assert error.error_code == "VALIDATION_ERROR"
+    assert error.error_code == "INVALID_PARAM_VALUE"
     assert error.status == 422
     assert error.details == {"query.age": "x"}
 
@@ -822,8 +878,8 @@ def async_fake() -> AsyncFake:
 def test_async_method_name_becomes_route(async_fake: AsyncFake, method: str, route: str) -> None:
     run(getattr(async_fake.api(), method)())
 
-    assert async_fake.url == f"https://open.nestapi.ir/apis-1/{route}"
-    assert async_fake.requests[0].method == "GET"
+    assert async_fake.url == f"https://api.nestapi.ir/v1/{route}"
+    assert async_fake.requests[0].method == "POST"
 
 
 def test_async_underscore_names_are_not_services(async_fake: AsyncFake) -> None:
@@ -872,13 +928,14 @@ def test_async_non_string_keys_are_rejected(async_fake: AsyncFake) -> None:
 def test_async_call_uses_exact_route(async_fake: AsyncFake) -> None:
     run(async_fake.api().call("version", {"q": "x"}))
 
-    assert async_fake.url == "https://open.nestapi.ir/apis-1/version?q=x"
+    assert async_fake.url == "https://api.nestapi.ir/v1/version?q=x"
+    assert async_fake.requests[0].method == "POST"
 
 
 def test_async_service_name_cannot_change_the_url(async_fake: AsyncFake) -> None:
     run(async_fake.api().call("a b?x=1#y"))
 
-    assert async_fake.url == "https://open.nestapi.ir/apis-1/a%20b%3Fx%3D1%23y"
+    assert async_fake.url == "https://api.nestapi.ir/v1/a%20b%3Fx%3D1%23y"
 
 
 def test_async_request_sends_method_and_keeps_params_in_query(async_fake: AsyncFake) -> None:
@@ -899,10 +956,10 @@ def test_async_version_returns_copy_and_leaves_original_unchanged(async_fake: As
     assert type(other) is AsyncNestApi
 
     run(other.bmi())
-    assert "/apis-3/bmi" in async_fake.url
+    assert "/v3/bmi" in async_fake.url
 
     run(api.bmi())
-    assert "/apis-1/bmi" in async_fake.url
+    assert "/v1/bmi" in async_fake.url
 
 
 @pytest.mark.parametrize(("version", "error"), [(0, ValueError), (True, TypeError), ("1", TypeError)])
@@ -945,12 +1002,15 @@ def test_async_calls_run_concurrently() -> None:
 @pytest.mark.parametrize(
     ("code", "status", "error_class"),
     [
-        ("NOT_FOUND", 404, ServiceNotFoundError),
+        ("NOT_FOUND", 404, ServiceOrResultNotFoundError),
         ("PARAM_NOT_FOUND", 400, ValidationError),
-        ("VALIDATION_ERROR", 422, ValidationError),
-        ("RATE_LIMITED", 429, RateLimitError),
-        ("RATE_LIMIT_EXCEEDED", 429, RateLimitError),
-        ("RATE_LIMITED", 503, RateLimitError),
+        ("BAD_REQUEST", 400, BadRequestError),
+        ("UNAUTHORIZED", 401, UnauthorizedError),
+        ("FORBIDDEN", 403, ForbiddenError),
+        ("INVALID_PARAM_VALUE", 400, ValidationError),
+        ("UPSTREAM_UNAVAILABLE", 503, UpstreamUnavailableError),
+        ("EMPTY_ANSWER", 503, EmptyAnswerError),
+        ("INTERNAL_ERROR", 500, ServerError),
         ("DATABASE_ERROR", 500, ServerError),
         ("INVALID_IP", 400, ApiError),
     ],
