@@ -238,9 +238,10 @@ pytest
 
 ## Releasing
 
-1. Bump `__version__` in `src/nestapi/__init__.py` and add an entry to `CHANGELOG.md`.
-2. Commit, then create a GitHub release with a tag such as `v1.0.1`.
-3. The `Publish to PyPI` workflow builds the package and uploads it through PyPI trusted publishing.
+1. Set `__version__` in `src/nestapi/__init__.py` and add the matching release entry and comparison link to `CHANGELOG.md`.
+2. Commit and push those changes to `main`.
+3. Create a GitHub release with a matching tag such as `v2.0.0`, pointing to the commit that contains the version bump. The tag must build the intended package version; rerunning a release for an old tag will rebuild the old version.
+4. The `Publish to PyPI` workflow builds the package from the release tag and uploads it through PyPI trusted publishing.
 
 ## License
 
